@@ -5,7 +5,6 @@ description = "我的記帳本 - Python CSV Mobile Expense Tracker (Accounts, Pa
 requires-python = ">=3.10"
 dependencies = [
     "flet==0.25.2",
-    "yfinance>=0.2.40",
 ]
 
 [tool.flet]

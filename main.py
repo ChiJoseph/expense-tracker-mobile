@@ -7,7 +7,7 @@ import flet as ft
 RECORD_FIELDS = ["id", "date", "type", "category", "payment_method", "account", "amount", "note"]
 BUDGET_FIELDS = ["month", "budget"]
 ACCOUNT_FIELDS = ["id", "name", "initial_balance"]
-STOCK_FIELDS = ["id", "symbol", "shares", "avg_cost", "note"]
+STOCK_FIELDS = ["id", "symbol", "name", "market", "shares", "avg_cost", "note"]
 
 CATEGORIES = {
     "expense": ["餐飲", "交通", "購物", "娛樂", "帳單", "醫療", "教育", "其他支出"],
@@ -129,16 +129,32 @@ def compute_account_balances(accounts, records):
 
 
 def fetch_stock_price(symbol: str):
-    """Fetch latest stock price using yfinance (supports US e.g. AAPL and TW e.g. 2330.TW)."""
-    try:
-        import yfinance as yf
-        ticker = yf.Ticker(symbol)
-        hist = ticker.history(period="5d")
-        if hist is not None and not hist.empty:
-            return round(float(hist["Close"].iloc[-1]), 2)
-    except Exception:
-        return None
-    return None
+    """Fetch latest stock price and name via Yahoo Finance public JSON endpoint."""
+    import json
+    import urllib.request
+    import urllib.parse
+
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(symbol)}?interval=1d&range=5d"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+        },
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    result = data.get("chart", {}).get("result")
+    if not result:
+        return None, ""
+    meta = result[0].get("meta", {})
+    price = meta.get("regularMarketPrice")
+    if price is None:
+        closes = result[0].get("indicators", {}).get("quote", [{}])[0].get("close", [])
+        closes = [c for c in closes if c is not None]
+        if closes:
+            price = closes[-1]
+    name = (meta.get("shortName") or meta.get("longName") or "").strip()
+    return (round(float(price), 2) if price is not None else None), name
 
 
 def parse_and_import_bank_csv(file_path: str, account_name: str, payment_method: str = "銀行轉帳") -> int:
@@ -157,14 +173,27 @@ def parse_and_import_bank_csv(file_path: str, account_name: str, payment_method:
 
     records = read_records()
     imported = 0
+    latest_bal = None
     with open(file_path, "r", newline="", encoding="utf-8-sig", errors="replace") as f:
         reader = csv.DictReader(f)
         for row in reader:
             raw_date = pick(row, ["日期", "交易日期", "Date", "date"])
-            note = pick(row, ["摘要", "備註", "說明", "交易說明", "Note", "note", "Description", "Memo"])
+            note_parts = [
+                pick(row, ["摘要"]),
+                pick(row, ["備註", "說明", "交易說明", "Note", "note", "Description", "Memo"]),
+                pick(row, ["註記"]),
+            ]
+            note = " · ".join([p for p in note_parts if p])
             raw_amt = pick(row, ["金額", "交易金額", "Amount", "amount"])
             raw_exp = pick(row, ["支出", "提款", "Debit", "debit", "Withdrawal"])
             raw_inc = pick(row, ["收入", "存入", "存款", "Credit", "credit", "Deposit"])
+            raw_bal = pick(row, ["結餘", "餘額", "帳戶餘額", "Balance", "balance"])
+
+            if latest_bal is None and raw_bal:
+                try:
+                    latest_bal = to_float(raw_bal)
+                except Exception:
+                    pass
 
             rec_type = "expense"
             amount = 0.0
@@ -204,6 +233,18 @@ def parse_and_import_bank_csv(file_path: str, account_name: str, payment_method:
 
     if imported > 0:
         write_records(records)
+    if latest_bal is not None:
+        net = sum(
+            (r["amount"] if r["type"] == "income" else -r["amount"])
+            for r in records
+            if r.get("account") == account_name
+        )
+        accounts = read_accounts()
+        for a in accounts:
+            if a["name"] == account_name:
+                a["initial_balance"] = round(latest_bal - net, 2)
+                break
+        write_accounts(accounts)
     return imported
 
 
@@ -501,8 +542,17 @@ def main(page: ft.Page):
     # --- Stock Add / Edit Dialog ---
     def open_stock_dialog(stock=None):
         sym_field = ft.TextField(
-            label="股票代號 (台股加 .TW 如 2330.TW，美股如 AAPL)",
+            label="股票代號 (台股如 2330 或 2330.TW，海外如 AAPL)",
             value=stock["symbol"] if stock else "",
+        )
+        market_dd = ft.Dropdown(
+            label="市場",
+            options=[ft.dropdown.Option("台股"), ft.dropdown.Option("海外股")],
+            value=(stock.get("market") if stock else "台股") or "台股",
+        )
+        name_field = ft.TextField(
+            label="股票名稱 (選填，更新股價時會自動帶入)",
+            value=stock.get("name", "") if stock else "",
         )
         shares_field = ft.TextField(
             label="股數",
@@ -532,6 +582,8 @@ def main(page: ft.Page):
                 for s in stocks:
                     if s["id"] == stock["id"]:
                         s["symbol"] = sym
+                        s["name"] = name_field.value.strip()
+                        s["market"] = market_dd.value or "台股"
                         s["shares"] = shares
                         s["avg_cost"] = cost
                         s["note"] = note_field.value.strip()
@@ -540,6 +592,8 @@ def main(page: ft.Page):
                 stocks.append({
                     "id": "stk_" + uuid.uuid4().hex[:8],
                     "symbol": sym,
+                    "name": name_field.value.strip(),
+                    "market": market_dd.value or "台股",
                     "shares": shares,
                     "avg_cost": cost,
                     "note": note_field.value.strip(),
@@ -561,7 +615,7 @@ def main(page: ft.Page):
 
         dlg = ft.AlertDialog(
             title=ft.Text("編輯持股" if stock else "新增股票"),
-            content=ft.Column(tight=True, controls=[sym_field, shares_field, cost_field, note_field]),
+            content=ft.Column(tight=True, controls=[market_dd, sym_field, name_field, shares_field, cost_field, note_field]),
             actions=actions,
         )
         page.open(dlg)
@@ -572,15 +626,30 @@ def main(page: ft.Page):
             show_snack("尚未新增任何股票")
             return
         updated = 0
+        changed_name = False
+        last_err = ""
         for s in stocks:
-            price = fetch_stock_price(s["symbol"])
-            if price is not None:
-                state["stock_prices"][s["symbol"]] = price
-                updated += 1
+            query_sym = s["symbol"]
+            if (s.get("market") == "台股") and ("." not in query_sym):
+                query_sym = f"{query_sym}.TW"
+            try:
+                price, api_name = fetch_stock_price(query_sym)
+                if price is not None:
+                    state["stock_prices"][s["symbol"]] = price
+                    updated += 1
+                if api_name and not s.get("name"):
+                    s["name"] = api_name
+                    changed_name = True
+            except Exception as ex:
+                last_err = str(ex)
+        if changed_name:
+            write_stocks(stocks)
         if updated > 0:
             show_snack(f"已更新 {updated}/{len(stocks)} 檔股價")
+        elif last_err:
+            show_snack(f"更新失敗：{last_err[:60]}")
         else:
-            show_snack("目前無法連線更新股價（請確認網路或代號）")
+            show_snack("找不到股價資料（請確認代號如 2330.TW 或 AAPL）")
         render_tab()
 
     # --- UI Renderers ---
@@ -719,7 +788,8 @@ def main(page: ft.Page):
 
     def render_stocks():
         stocks = read_stocks()
-        tiles = []
+        tw_tiles, os_tiles = [], []
+        tw_val, os_val = 0, 0
         total_cost = 0
         total_val = 0
         has_live = False
@@ -731,7 +801,6 @@ def main(page: ft.Page):
             if live_price is not None:
                 has_live = True
                 mkt_val = s["shares"] * live_price
-                total_val += mkt_val
                 pnl = mkt_val - cost_val
                 pnl_color = ft.colors.GREEN_700 if pnl >= 0 else ft.colors.RED_600
                 trailing = ft.Column(
@@ -744,19 +813,26 @@ def main(page: ft.Page):
                 )
                 sub = f"{s['shares']} 股 · 成本 {s['avg_cost']} · 現價 {live_price}"
             else:
-                total_val += cost_val
+                mkt_val = cost_val
                 trailing = ft.Text(fmt(cost_val), weight=ft.FontWeight.BOLD)
                 sub = f"{s['shares']} 股 · 成本 {s['avg_cost']} (尚未更新現價)"
 
-            tiles.append(
-                ft.ListTile(
-                    leading=ft.Icon(ft.icons.SHOW_CHART, color=ft.colors.INDIGO_600),
-                    title=ft.Text(s["symbol"], weight=ft.FontWeight.BOLD),
-                    subtitle=ft.Text(sub, size=12),
-                    trailing=trailing,
-                    on_click=lambda e, stk=s: open_stock_dialog(stk),
-                )
+            total_val += mkt_val
+            display_title = f"{s['symbol']} {s['name']}" if s.get("name") else s["symbol"]
+            tile = ft.ListTile(
+                leading=ft.Icon(ft.icons.SHOW_CHART, color=ft.colors.INDIGO_600),
+                title=ft.Text(display_title, weight=ft.FontWeight.BOLD),
+                subtitle=ft.Text(sub, size=12),
+                trailing=trailing,
+                on_click=lambda e, stk=s: open_stock_dialog(stk),
             )
+            market = s.get("market") or ("台股" if s["symbol"].endswith((".TW", ".TWO")) or s["symbol"].isdigit() else "海外股")
+            if market == "海外股":
+                os_tiles.append(tile)
+                os_val += mkt_val
+            else:
+                tw_tiles.append(tile)
+                tw_val += mkt_val
 
         summary_note = "已更新即時市值" if has_live else "離線顯示成本市值（有網路時可點更新）"
         return ft.Column(
@@ -776,7 +852,16 @@ def main(page: ft.Page):
                     ft.ElevatedButton("更新股價", icon=ft.icons.REFRESH, on_click=refresh_stock_prices),
                     ft.TextButton("＋ 新增股票", on_click=lambda e: open_stock_dialog()),
                 ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
-                ft.Card(content=ft.Column(tiles or [ft.Container(ft.Text("尚無持股，點擊新增股票", color=ft.colors.GREY), padding=16)])),
+                ft.Row([
+                    ft.Text("台股", weight=ft.FontWeight.BOLD, size=16),
+                    ft.Text(fmt(tw_val), color=ft.colors.INDIGO_600, weight=ft.FontWeight.BOLD),
+                ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+                ft.Card(content=ft.Column(tw_tiles or [ft.Container(ft.Text("尚無台股持股", color=ft.colors.GREY), padding=14)])),
+                ft.Row([
+                    ft.Text("海外股", weight=ft.FontWeight.BOLD, size=16),
+                    ft.Text(fmt(os_val), color=ft.colors.TEAL_700, weight=ft.FontWeight.BOLD),
+                ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+                ft.Card(content=ft.Column(os_tiles or [ft.Container(ft.Text("尚無海外股持股", color=ft.colors.GREY), padding=14)])),
             ],
         )
 
