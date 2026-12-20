@@ -129,32 +129,73 @@ def compute_account_balances(accounts, records):
 
 
 def fetch_stock_price(symbol: str):
-    """Fetch latest stock price and name via Yahoo Finance public JSON endpoint."""
+    """Fetch latest stock price and name (TWSE official API for Taiwan stocks, Yahoo Finance fallback)."""
     import json
     import urllib.request
     import urllib.parse
 
-    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(symbol)}?interval=1d&range=5d"
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
-        },
-    )
-    with urllib.request.urlopen(req, timeout=10) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    result = data.get("chart", {}).get("result")
-    if not result:
-        return None, ""
-    meta = result[0].get("meta", {})
-    price = meta.get("regularMarketPrice")
-    if price is None:
-        closes = result[0].get("indicators", {}).get("quote", [{}])[0].get("close", [])
-        closes = [c for c in closes if c is not None]
-        if closes:
-            price = closes[-1]
-    name = (meta.get("shortName") or meta.get("longName") or "").strip()
-    return (round(float(price), 2) if price is not None else None), name
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
+        "Accept": "application/json",
+    }
+
+    # 1) Try official TWSE API for Taiwan stock codes (avoids Yahoo 429 and gives Chinese name!)
+    clean_sym = symbol.upper().strip()
+    tw_code = ""
+    if clean_sym.endswith(".TW"):
+        tw_code = clean_sym[:-3]
+    elif clean_sym.endswith(".TWO"):
+        tw_code = clean_sym[:-4]
+    elif clean_sym.isdigit():
+        tw_code = clean_sym
+
+    if tw_code:
+        for prefix in ("tse", "otc"):
+            try:
+                tw_url = f"https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch={prefix}_{tw_code}.tw&json=1&delay=0"
+                req = urllib.request.Request(tw_url, headers=headers)
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    tw_data = json.loads(resp.read().decode("utf-8"))
+                msg_list = tw_data.get("msgArray") or []
+                if msg_list:
+                    info = msg_list[0]
+                    name = (info.get("n") or info.get("nf") or "").strip()
+                    price_str = info.get("z")
+                    if not price_str or price_str == "-":
+                        price_str = info.get("y")  # yesterday's close when market closed
+                    if price_str and price_str != "-":
+                        return round(float(price_str), 2), name
+            except Exception:
+                continue
+
+    # 2) Fallback: Yahoo Finance (try query2 then query1)
+    q_sym = f"{tw_code}.TW" if (tw_code and "." not in clean_sym) else clean_sym
+    last_err = None
+    for host in ("query2.finance.yahoo.com", "query1.finance.yahoo.com"):
+        try:
+            url = f"https://{host}/v8/finance/chart/{urllib.parse.quote(q_sym)}?interval=1d&range=5d"
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            result = data.get("chart", {}).get("result")
+            if not result:
+                continue
+            meta = result[0].get("meta", {})
+            price = meta.get("regularMarketPrice")
+            if price is None:
+                closes = result[0].get("indicators", {}).get("quote", [{}])[0].get("close", [])
+                closes = [c for c in closes if c is not None]
+                if closes:
+                    price = closes[-1]
+            name = (meta.get("shortName") or meta.get("longName") or "").strip()
+            if price is not None:
+                return round(float(price), 2), name
+        except Exception as ex:
+            last_err = ex
+            continue
+    if last_err:
+        raise last_err
+    return None, ""
 
 
 def parse_and_import_bank_csv(file_path: str, account_name: str, payment_method: str = "銀行轉帳") -> int:
