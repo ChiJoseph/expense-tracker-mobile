@@ -141,6 +141,72 @@ def fetch_stock_price(symbol: str):
     return None
 
 
+def parse_and_import_bank_csv(file_path: str, account_name: str, payment_method: str = "銀行轉帳") -> int:
+    """Import a bank statement CSV (supports common Chinese/English column names)."""
+    def pick(row, keys):
+        for k in keys:
+            if k in row and row[k] is not None and str(row[k]).strip() != "":
+                return str(row[k]).strip()
+        return ""
+
+    def to_float(val: str) -> float:
+        cleaned = val.replace(",", "").replace("$", "").replace("NT$", "").strip()
+        if not cleaned:
+            return 0.0
+        return float(cleaned)
+
+    records = read_records()
+    imported = 0
+    with open(file_path, "r", newline="", encoding="utf-8-sig", errors="replace") as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            raw_date = pick(row, ["日期", "交易日期", "Date", "date"])
+            note = pick(row, ["摘要", "備註", "說明", "交易說明", "Note", "note", "Description", "Memo"])
+            raw_amt = pick(row, ["金額", "交易金額", "Amount", "amount"])
+            raw_exp = pick(row, ["支出", "提款", "Debit", "debit", "Withdrawal"])
+            raw_inc = pick(row, ["收入", "存入", "存款", "Credit", "credit", "Deposit"])
+
+            rec_type = "expense"
+            amount = 0.0
+            try:
+                if raw_amt:
+                    val = to_float(raw_amt)
+                    if val < 0:
+                        rec_type = "expense"
+                        amount = abs(val)
+                    else:
+                        rec_type = "income"
+                        amount = val
+                elif raw_exp and to_float(raw_exp) > 0:
+                    rec_type = "expense"
+                    amount = to_float(raw_exp)
+                elif raw_inc and to_float(raw_inc) > 0:
+                    rec_type = "income"
+                    amount = to_float(raw_inc)
+            except Exception:
+                continue
+
+            if amount <= 0:
+                continue
+
+            norm_date = raw_date.replace("/", "-")[:10] if raw_date else datetime.now().strftime("%Y-%m-%d")
+            records.append({
+                "id": uuid.uuid4().hex[:10],
+                "date": norm_date,
+                "type": rec_type,
+                "category": "其他支出" if rec_type == "expense" else "其他收入",
+                "payment_method": payment_method,
+                "account": account_name,
+                "amount": round(amount, 2),
+                "note": note,
+            })
+            imported += 1
+
+    if imported > 0:
+        write_records(records)
+    return imported
+
+
 def fmt(val: float) -> str:
     return f"${val:,.0f}" if val == int(val) else f"${val:,.2f}"
 
@@ -158,7 +224,55 @@ def main(page: ft.Page):
         "editing_id": None,
         "form_type": "expense",
         "stock_prices": {},
+        "import_account": "主銀行帳戶",
     }
+
+    def on_csv_picked(e: ft.FilePickerResultEvent):
+        if not e.files:
+            return
+        file_path = e.files[0].path
+        if not file_path:
+            show_snack("無法讀取所選檔案路徑")
+            return
+        try:
+            count = parse_and_import_bank_csv(file_path, state["import_account"])
+            show_snack(f"成功匯入 {count} 筆紀錄至「{state['import_account']}」")
+            render_tab()
+        except Exception as ex:
+            show_snack(f"匯入失敗：{ex}")
+
+    file_picker = ft.FilePicker(on_result=on_csv_picked)
+    page.overlay.append(file_picker)
+
+    def open_import_dialog():
+        accounts = read_accounts()
+        acc_names = [a["name"] for a in accounts] or ["現金錢包"]
+        acc_dd = ft.Dropdown(
+            label="匯入到哪個銀行帳戶",
+            options=[ft.dropdown.Option(a) for a in acc_names],
+            value=acc_names[0],
+        )
+
+        def pick_file(e):
+            state["import_account"] = acc_dd.value
+            page.close(dlg)
+            file_picker.pick_files(allowed_extensions=["csv"], allow_multiple=False)
+
+        dlg = ft.AlertDialog(
+            title=ft.Text("匯入銀行對帳單 (.csv)"),
+            content=ft.Column(
+                tight=True,
+                controls=[
+                    ft.Text("支援常見欄位：日期/交易日期、金額(負數為支出) 或 支出/存入、摘要/備註。", size=12, color=ft.colors.GREY_700),
+                    acc_dd,
+                ],
+            ),
+            actions=[
+                ft.TextButton("取消", on_click=lambda e: page.close(dlg)),
+                ft.ElevatedButton("選擇 CSV 檔案", on_click=pick_file),
+            ],
+        )
+        page.open(dlg)
 
     content = ft.Container(expand=True, padding=16)
 
@@ -582,6 +696,11 @@ def main(page: ft.Page):
                     ft.TextButton("＋ 新增帳戶", on_click=lambda e: open_account_dialog()),
                 ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
                 ft.Card(content=ft.Column(acc_tiles or [ft.Container(ft.Text("尚無帳戶"), padding=16)])),
+                ft.ElevatedButton(
+                    "匯入銀行對帳單 (.csv)",
+                    icon=ft.icons.UPLOAD_FILE,
+                    on_click=lambda e: open_import_dialog(),
+                ),
             ],
         )
 
