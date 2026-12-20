@@ -1,0 +1,17 @@
+[project]
+name = "expense-tracker"
+version = "1.0.0"
+description = "我的記帳本 - Python CSV Mobile Expense Tracker"
+requires-python = ">=3.10"
+dependencies = [
+    "flet>=0.24.0",
+]
+
+[tool.flet]
+org = "com.example"
+product = "Expense Tracker"
+company = "Personal"
+copyright = "Copyright (C) 2026"
+
+[tool.flet.app]
+path = "."
