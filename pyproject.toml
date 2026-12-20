@@ -1,10 +1,11 @@
 [project]
 name = "expense-tracker"
-version = "1.0.0"
-description = "我的記帳本 - Python CSV Mobile Expense Tracker"
+version = "1.1.0"
+description = "我的記帳本 - Python CSV Mobile Expense Tracker (Accounts, Payment Methods & Stocks)"
 requires-python = ">=3.10"
 dependencies = [
     "flet>=0.24.0",
+    "yfinance>=0.2.40",
 ]
 
 [tool.flet]

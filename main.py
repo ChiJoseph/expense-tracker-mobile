@@ -4,17 +4,23 @@ import uuid
 from datetime import datetime
 import flet as ft
 
-RECORD_FIELDS = ["id", "date", "type", "category", "amount", "note"]
+RECORD_FIELDS = ["id", "date", "type", "category", "payment_method", "account", "amount", "note"]
 BUDGET_FIELDS = ["month", "budget"]
+ACCOUNT_FIELDS = ["id", "name", "initial_balance"]
+STOCK_FIELDS = ["id", "symbol", "shares", "avg_cost", "note"]
 
 CATEGORIES = {
     "expense": ["餐飲", "交通", "購物", "娛樂", "帳單", "醫療", "教育", "其他支出"],
     "income": ["薪水", "獎金", "投資", "兼職", "其他收入"],
 }
 
+PAYMENT_METHODS = ["現金", "行動支付 / 線上", "信用卡", "銀行轉帳"]
+
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 RECORDS_CSV = os.path.join(DATA_DIR, "records.csv")
 BUDGETS_CSV = os.path.join(DATA_DIR, "budgets.csv")
+ACCOUNTS_CSV = os.path.join(DATA_DIR, "accounts.csv")
+STOCKS_CSV = os.path.join(DATA_DIR, "stocks.csv")
 
 
 def ensure_data_files():
@@ -25,47 +31,114 @@ def ensure_data_files():
     if not os.path.exists(BUDGETS_CSV):
         with open(BUDGETS_CSV, "w", newline="", encoding="utf-8-sig") as f:
             csv.DictWriter(f, fieldnames=BUDGET_FIELDS).writeheader()
+    if not os.path.exists(ACCOUNTS_CSV):
+        with open(ACCOUNTS_CSV, "w", newline="", encoding="utf-8-sig") as f:
+            w = csv.DictWriter(f, fieldnames=ACCOUNT_FIELDS)
+            w.writeheader()
+            w.writerow({"id": "acc_cash", "name": "現金錢包", "initial_balance": 0})
+            w.writerow({"id": "acc_bank1", "name": "主銀行帳戶", "initial_balance": 0})
+    if not os.path.exists(STOCKS_CSV):
+        with open(STOCKS_CSV, "w", newline="", encoding="utf-8-sig") as f:
+            csv.DictWriter(f, fieldnames=STOCK_FIELDS).writeheader()
+
+
+def read_csv_rows(path):
+    ensure_data_files()
+    with open(path, "r", newline="", encoding="utf-8-sig") as f:
+        return list(csv.DictReader(f))
+
+
+def write_csv_rows(path, fieldnames, rows):
+    ensure_data_files()
+    with open(path, "w", newline="", encoding="utf-8-sig") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        for r in rows:
+            writer.writerow({k: r.get(k, "") for k in fieldnames})
 
 
 def read_records():
-    ensure_data_files()
-    records = []
-    with open(RECORDS_CSV, "r", newline="", encoding="utf-8-sig") as f:
-        for row in csv.DictReader(f):
-            if not row.get("id"):
-                continue
-            row["amount"] = float(row.get("amount") or 0)
-            records.append(row)
-    records.sort(key=lambda r: (r["date"], r["id"]), reverse=True)
-    return records
+    rows = []
+    for row in read_csv_rows(RECORDS_CSV):
+        if not row.get("id"):
+            continue
+        row["amount"] = float(row.get("amount") or 0)
+        row.setdefault("payment_method", "現金")
+        row.setdefault("account", "現金錢包")
+        rows.append(row)
+    rows.sort(key=lambda r: (r["date"], r["id"]), reverse=True)
+    return rows
 
 
 def write_records(records):
-    ensure_data_files()
-    with open(RECORDS_CSV, "w", newline="", encoding="utf-8-sig") as f:
-        writer = csv.DictWriter(f, fieldnames=RECORD_FIELDS)
-        writer.writeheader()
-        for r in records:
-            writer.writerow({k: r.get(k, "") for k in RECORD_FIELDS})
+    write_csv_rows(RECORDS_CSV, RECORD_FIELDS, records)
 
 
 def read_budgets():
-    ensure_data_files()
     budgets = {}
-    with open(BUDGETS_CSV, "r", newline="", encoding="utf-8-sig") as f:
-        for row in csv.DictReader(f):
-            if row.get("month"):
-                budgets[row["month"]] = float(row.get("budget") or 0)
+    for row in read_csv_rows(BUDGETS_CSV):
+        if row.get("month"):
+            budgets[row["month"]] = float(row.get("budget") or 0)
     return budgets
 
 
 def write_budgets(budgets):
-    ensure_data_files()
-    with open(BUDGETS_CSV, "w", newline="", encoding="utf-8-sig") as f:
-        writer = csv.DictWriter(f, fieldnames=BUDGET_FIELDS)
-        writer.writeheader()
-        for month, budget in sorted(budgets.items()):
-            writer.writerow({"month": month, "budget": budget})
+    rows = [{"month": m, "budget": b} for m, b in sorted(budgets.items())]
+    write_csv_rows(BUDGETS_CSV, BUDGET_FIELDS, rows)
+
+
+def read_accounts():
+    accounts = []
+    for row in read_csv_rows(ACCOUNTS_CSV):
+        if not row.get("id"):
+            continue
+        row["initial_balance"] = float(row.get("initial_balance") or 0)
+        accounts.append(row)
+    return accounts
+
+
+def write_accounts(accounts):
+    write_csv_rows(ACCOUNTS_CSV, ACCOUNT_FIELDS, accounts)
+
+
+def read_stocks():
+    stocks = []
+    for row in read_csv_rows(STOCKS_CSV):
+        if not row.get("id"):
+            continue
+        row["shares"] = float(row.get("shares") or 0)
+        row["avg_cost"] = float(row.get("avg_cost") or 0)
+        stocks.append(row)
+    return stocks
+
+
+def write_stocks(stocks):
+    write_csv_rows(STOCKS_CSV, STOCK_FIELDS, stocks)
+
+
+def compute_account_balances(accounts, records):
+    balances = {a["name"]: a["initial_balance"] for a in accounts}
+    for r in records:
+        acc_name = r.get("account") or ""
+        if acc_name in balances:
+            if r["type"] == "income":
+                balances[acc_name] += r["amount"]
+            else:
+                balances[acc_name] -= r["amount"]
+    return balances
+
+
+def fetch_stock_price(symbol: str):
+    """Fetch latest stock price using yfinance (supports US e.g. AAPL and TW e.g. 2330.TW)."""
+    try:
+        import yfinance as yf
+        ticker = yf.Ticker(symbol)
+        hist = ticker.history(period="5d")
+        if hist is not None and not hist.empty:
+            return round(float(hist["Close"].iloc[-1]), 2)
+    except Exception:
+        return None
+    return None
 
 
 def fmt(val: float) -> str:
@@ -84,6 +157,7 @@ def main(page: ft.Page):
         "tab": 0,
         "editing_id": None,
         "form_type": "expense",
+        "stock_prices": {},
     }
 
     content = ft.Container(expand=True, padding=16)
@@ -100,13 +174,21 @@ def main(page: ft.Page):
         out_path = os.path.join(DATA_DIR, f"export_{tag}.csv")
         with open(out_path, "w", newline="", encoding="utf-8-sig") as f:
             writer = csv.writer(f)
-            writer.writerow(["ID", "日期", "類型", "分類", "金額", "備註"])
+            writer.writerow(["ID", "日期", "類型", "分類", "付款方式", "帳戶", "金額", "備註"])
             for r in records:
                 t_label = "支出" if r["type"] == "expense" else "收入"
-                writer.writerow([r["id"], r["date"], t_label, r["category"], r["amount"], r.get("note", "")])
+                writer.writerow([
+                    r["id"], r["date"], t_label, r["category"],
+                    r.get("payment_method", ""), r.get("account", ""),
+                    r["amount"], r.get("note", ""),
+                ])
         show_snack(f"已匯出至: {out_path}")
 
+    # --- Record Add / Edit Dialog ---
     def open_record_dialog(record=None):
+        accounts = read_accounts()
+        account_names = [a["name"] for a in accounts] or ["現金錢包"]
+
         state["editing_id"] = record["id"] if record else None
         state["form_type"] = record["type"] if record else "expense"
 
@@ -128,17 +210,23 @@ def main(page: ft.Page):
             options=[ft.dropdown.Option(c) for c in CATEGORIES[state["form_type"]]],
             value=record["category"] if record else CATEGORIES[state["form_type"]][0],
         )
+        pay_dropdown = ft.Dropdown(
+            label="付款方式",
+            options=[ft.dropdown.Option(p) for p in PAYMENT_METHODS],
+            value=(record.get("payment_method") if record else PAYMENT_METHODS[0]) or PAYMENT_METHODS[0],
+        )
+        acc_dropdown = ft.Dropdown(
+            label="帳戶 / 銀行",
+            options=[ft.dropdown.Option(a) for a in account_names],
+            value=(record.get("account") if record and record.get("account") in account_names else account_names[0]),
+        )
 
         def switch_type(new_type):
             state["form_type"] = new_type
             cat_dropdown.options = [ft.dropdown.Option(c) for c in CATEGORIES[new_type]]
             cat_dropdown.value = CATEGORIES[new_type][0]
-            btn_exp.style = ft.ButtonStyle(
-                bgcolor=ft.colors.RED_100 if new_type == "expense" else None,
-            )
-            btn_inc.style = ft.ButtonStyle(
-                bgcolor=ft.colors.GREEN_100 if new_type == "income" else None,
-            )
+            btn_exp.style = ft.ButtonStyle(bgcolor=ft.colors.RED_100 if new_type == "expense" else None)
+            btn_inc.style = ft.ButtonStyle(bgcolor=ft.colors.GREEN_100 if new_type == "income" else None)
             dlg.update()
 
         btn_exp = ft.OutlinedButton("支出", on_click=lambda e: switch_type("expense"), expand=True)
@@ -162,6 +250,8 @@ def main(page: ft.Page):
                         r["type"] = state["form_type"]
                         r["amount"] = amount
                         r["category"] = cat_dropdown.value
+                        r["payment_method"] = pay_dropdown.value
+                        r["account"] = acc_dropdown.value
                         r["date"] = date_field.value.strip()
                         r["note"] = note_field.value.strip()
                         break
@@ -171,6 +261,8 @@ def main(page: ft.Page):
                     "date": date_field.value.strip() or datetime.now().strftime("%Y-%m-%d"),
                     "type": state["form_type"],
                     "category": cat_dropdown.value,
+                    "payment_method": pay_dropdown.value,
+                    "account": acc_dropdown.value,
                     "amount": amount,
                     "note": note_field.value.strip(),
                 })
@@ -193,10 +285,13 @@ def main(page: ft.Page):
             title=ft.Text("編輯紀錄" if record else "新增紀錄"),
             content=ft.Column(
                 tight=True,
+                scroll=ft.ScrollMode.AUTO,
                 controls=[
                     ft.Row([btn_exp, btn_inc]),
                     amount_field,
                     cat_dropdown,
+                    pay_dropdown,
+                    acc_dropdown,
                     date_field,
                     note_field,
                 ],
@@ -205,6 +300,7 @@ def main(page: ft.Page):
         )
         page.open(dlg)
 
+    # --- Budget Dialog ---
     def open_budget_dialog():
         budgets = read_budgets()
         budget_field = ft.TextField(
@@ -234,11 +330,154 @@ def main(page: ft.Page):
         )
         page.open(dlg)
 
+    # --- Account Add / Edit Dialog ---
+    def open_account_dialog(account=None):
+        name_field = ft.TextField(label="帳戶名稱 (例如：國泰世華、台新)", value=account["name"] if account else "")
+        bal_field = ft.TextField(
+            label="初始餘額",
+            keyboard_type=ft.KeyboardType.NUMBER,
+            value=str(account["initial_balance"]) if account else "0",
+        )
+
+        def save_acc(e):
+            name = name_field.value.strip()
+            if not name:
+                show_snack("請輸入帳戶名稱")
+                return
+            try:
+                init_bal = round(float(bal_field.value or 0), 2)
+            except Exception:
+                show_snack("請輸入正確的金額")
+                return
+            accounts = read_accounts()
+            if account:
+                for a in accounts:
+                    if a["id"] == account["id"]:
+                        a["name"] = name
+                        a["initial_balance"] = init_bal
+                        break
+            else:
+                accounts.append({
+                    "id": "acc_" + uuid.uuid4().hex[:8],
+                    "name": name,
+                    "initial_balance": init_bal,
+                })
+            write_accounts(accounts)
+            page.close(dlg)
+            render_tab()
+
+        def del_acc(e):
+            accounts = [a for a in read_accounts() if a["id"] != account["id"]]
+            write_accounts(accounts)
+            page.close(dlg)
+            render_tab()
+
+        actions = [ft.TextButton("取消", on_click=lambda e: page.close(dlg))]
+        if account:
+            actions.append(ft.TextButton("刪除", on_click=del_acc, style=ft.ButtonStyle(color=ft.colors.RED)))
+        actions.append(ft.ElevatedButton("儲存", on_click=save_acc))
+
+        dlg = ft.AlertDialog(
+            title=ft.Text("編輯帳戶" if account else "新增銀行帳戶"),
+            content=ft.Column(tight=True, controls=[name_field, bal_field]),
+            actions=actions,
+        )
+        page.open(dlg)
+
+    # --- Stock Add / Edit Dialog ---
+    def open_stock_dialog(stock=None):
+        sym_field = ft.TextField(
+            label="股票代號 (台股加 .TW 如 2330.TW，美股如 AAPL)",
+            value=stock["symbol"] if stock else "",
+        )
+        shares_field = ft.TextField(
+            label="股數",
+            keyboard_type=ft.KeyboardType.NUMBER,
+            value=str(stock["shares"]) if stock else "",
+        )
+        cost_field = ft.TextField(
+            label="平均成本價",
+            keyboard_type=ft.KeyboardType.NUMBER,
+            value=str(stock["avg_cost"]) if stock else "",
+        )
+        note_field = ft.TextField(label="備註", value=stock.get("note", "") if stock else "")
+
+        def save_stock(e):
+            sym = sym_field.value.strip().upper()
+            if not sym:
+                show_snack("請輸入股票代號")
+                return
+            try:
+                shares = float(shares_field.value or 0)
+                cost = float(cost_field.value or 0)
+            except Exception:
+                show_snack("股數與成本請輸入數字")
+                return
+            stocks = read_stocks()
+            if stock:
+                for s in stocks:
+                    if s["id"] == stock["id"]:
+                        s["symbol"] = sym
+                        s["shares"] = shares
+                        s["avg_cost"] = cost
+                        s["note"] = note_field.value.strip()
+                        break
+            else:
+                stocks.append({
+                    "id": "stk_" + uuid.uuid4().hex[:8],
+                    "symbol": sym,
+                    "shares": shares,
+                    "avg_cost": cost,
+                    "note": note_field.value.strip(),
+                })
+            write_stocks(stocks)
+            page.close(dlg)
+            render_tab()
+
+        def del_stock(e):
+            stocks = [s for s in read_stocks() if s["id"] != stock["id"]]
+            write_stocks(stocks)
+            page.close(dlg)
+            render_tab()
+
+        actions = [ft.TextButton("取消", on_click=lambda e: page.close(dlg))]
+        if stock:
+            actions.append(ft.TextButton("刪除", on_click=del_stock, style=ft.ButtonStyle(color=ft.colors.RED)))
+        actions.append(ft.ElevatedButton("儲存", on_click=save_stock))
+
+        dlg = ft.AlertDialog(
+            title=ft.Text("編輯持股" if stock else "新增股票"),
+            content=ft.Column(tight=True, controls=[sym_field, shares_field, cost_field, note_field]),
+            actions=actions,
+        )
+        page.open(dlg)
+
+    def refresh_stock_prices(e):
+        stocks = read_stocks()
+        if not stocks:
+            show_snack("尚未新增任何股票")
+            return
+        updated = 0
+        for s in stocks:
+            price = fetch_stock_price(s["symbol"])
+            if price is not None:
+                state["stock_prices"][s["symbol"]] = price
+                updated += 1
+        if updated > 0:
+            show_snack(f"已更新 {updated}/{len(stocks)} 檔股價")
+        else:
+            show_snack("目前無法連線更新股價（請確認網路或代號）")
+        render_tab()
+
+    # --- UI Renderers ---
     def build_record_tile(r):
         is_exp = r["type"] == "expense"
         color = ft.colors.RED_600 if is_exp else ft.colors.GREEN_600
         sign = "-" if is_exp else "+"
-        subtitle = f"{r['date']} · {r['note']}" if r.get("note") else r["date"]
+        parts = [r["date"], r.get("payment_method", "現金"), r.get("account", "")]
+        if r.get("note"):
+            parts.append(r["note"])
+        subtitle = " · ".join([p for p in parts if p])
         return ft.ListTile(
             title=ft.Text(r["category"], weight=ft.FontWeight.W_600),
             subtitle=ft.Text(subtitle, size=12),
@@ -302,6 +541,50 @@ def main(page: ft.Page):
             ],
         )
 
+    def render_accounts():
+        accounts = read_accounts()
+        records = read_records()
+        balances = compute_account_balances(accounts, records)
+        total_assets = sum(balances.values())
+
+        acc_tiles = []
+        for a in accounts:
+            bal = balances.get(a["name"], 0)
+            acc_tiles.append(
+                ft.ListTile(
+                    leading=ft.Icon(ft.icons.ACCOUNT_BALANCE_WALLET, color=ft.colors.INDIGO_600),
+                    title=ft.Text(a["name"], weight=ft.FontWeight.W_600),
+                    subtitle=ft.Text(f"初始餘額 {fmt(a['initial_balance'])}", size=12),
+                    trailing=ft.Text(
+                        fmt(bal),
+                        color=ft.colors.GREEN_700 if bal >= 0 else ft.colors.RED_600,
+                        weight=ft.FontWeight.BOLD,
+                        size=15,
+                    ),
+                    on_click=lambda e, acc=a: open_account_dialog(acc),
+                )
+            )
+
+        return ft.Column(
+            scroll=ft.ScrollMode.AUTO,
+            controls=[
+                ft.Container(
+                    bgcolor=ft.colors.TEAL_600,
+                    border_radius=16,
+                    padding=20,
+                    content=ft.Column([
+                        ft.Text("總資產餘額", color=ft.colors.WHITE70, size=13),
+                        ft.Text(fmt(total_assets), color=ft.colors.WHITE, size=30, weight=ft.FontWeight.BOLD),
+                    ]),
+                ),
+                ft.Row([
+                    ft.Text("銀行帳戶與錢包", weight=ft.FontWeight.BOLD, size=16),
+                    ft.TextButton("＋ 新增帳戶", on_click=lambda e: open_account_dialog()),
+                ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+                ft.Card(content=ft.Column(acc_tiles or [ft.Container(ft.Text("尚無帳戶"), padding=16)])),
+            ],
+        )
+
     def render_records():
         records = get_month_records()
         items = [build_record_tile(r) for r in records] or [
@@ -315,11 +598,77 @@ def main(page: ft.Page):
             ],
         )
 
-    def render_charts():
+    def render_stocks():
+        stocks = read_stocks()
+        tiles = []
+        total_cost = 0
+        total_val = 0
+        has_live = False
+
+        for s in stocks:
+            cost_val = s["shares"] * s["avg_cost"]
+            total_cost += cost_val
+            live_price = state["stock_prices"].get(s["symbol"])
+            if live_price is not None:
+                has_live = True
+                mkt_val = s["shares"] * live_price
+                total_val += mkt_val
+                pnl = mkt_val - cost_val
+                pnl_color = ft.colors.GREEN_700 if pnl >= 0 else ft.colors.RED_600
+                trailing = ft.Column(
+                    tight=True,
+                    horizontal_alignment=ft.CrossAxisAlignment.END,
+                    controls=[
+                        ft.Text(fmt(mkt_val), weight=ft.FontWeight.BOLD),
+                        ft.Text(f"{'+' if pnl >= 0 else ''}{fmt(pnl)}", color=pnl_color, size=12),
+                    ],
+                )
+                sub = f"{s['shares']} 股 · 成本 {s['avg_cost']} · 現價 {live_price}"
+            else:
+                total_val += cost_val
+                trailing = ft.Text(fmt(cost_val), weight=ft.FontWeight.BOLD)
+                sub = f"{s['shares']} 股 · 成本 {s['avg_cost']} (尚未更新現價)"
+
+            tiles.append(
+                ft.ListTile(
+                    leading=ft.Icon(ft.icons.SHOW_CHART, color=ft.colors.INDIGO_600),
+                    title=ft.Text(s["symbol"], weight=ft.FontWeight.BOLD),
+                    subtitle=ft.Text(sub, size=12),
+                    trailing=trailing,
+                    on_click=lambda e, stk=s: open_stock_dialog(stk),
+                )
+            )
+
+        summary_note = "已更新即時市值" if has_live else "離線顯示成本市值（有網路時可點更新）"
+        return ft.Column(
+            scroll=ft.ScrollMode.AUTO,
+            controls=[
+                ft.Container(
+                    bgcolor=ft.colors.BLUE_GREY_800,
+                    border_radius=16,
+                    padding=20,
+                    content=ft.Column([
+                        ft.Text("持股總市值", color=ft.colors.WHITE70, size=13),
+                        ft.Text(fmt(total_val), color=ft.colors.WHITE, size=28, weight=ft.FontWeight.BOLD),
+                        ft.Text(f"總成本 {fmt(total_cost)} · {summary_note}", color=ft.colors.WHITE70, size=11),
+                    ]),
+                ),
+                ft.Row([
+                    ft.ElevatedButton("更新股價", icon=ft.icons.REFRESH, on_click=refresh_stock_prices),
+                    ft.TextButton("＋ 新增股票", on_click=lambda e: open_stock_dialog()),
+                ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+                ft.Card(content=ft.Column(tiles or [ft.Container(ft.Text("尚無持股，點擊新增股票", color=ft.colors.GREY), padding=16)])),
+            ],
+        )
+
+    def render_more():
         records = [r for r in get_month_records() if r["type"] == "expense"]
         totals = {}
+        pay_totals = {}
         for r in records:
             totals[r["category"]] = totals.get(r["category"], 0) + r["amount"]
+            pm = r.get("payment_method", "現金")
+            pay_totals[pm] = pay_totals.get(pm, 0) + r["amount"]
         grand = sum(totals.values()) or 1
 
         bars = []
@@ -332,42 +681,43 @@ def main(page: ft.Page):
                 ])
             )
 
-        if not bars:
-            bars = [ft.Text("本月尚無支出資料", color=ft.colors.GREY)]
+        pay_rows = [
+            ft.Row([ft.Text(pm), ft.Text(fmt(val), weight=ft.FontWeight.BOLD)], alignment=ft.MainAxisAlignment.SPACE_BETWEEN)
+            for pm, val in sorted(pay_totals.items(), key=lambda x: x[1], reverse=True)
+        ]
 
         return ft.Column(
             scroll=ft.ScrollMode.AUTO,
             controls=[
                 ft.Text(f"{state['month']} 支出分類比例", weight=ft.FontWeight.BOLD, size=16),
-                ft.Card(content=ft.Container(padding=16, content=ft.Column(bars, spacing=12))),
+                ft.Card(content=ft.Container(padding=14, content=ft.Column(bars or [ft.Text("本月尚無支出")], spacing=10))),
+                ft.Text(f"{state['month']} 付款方式統計", weight=ft.FontWeight.BOLD, size=16),
+                ft.Card(content=ft.Container(padding=14, content=ft.Column(pay_rows or [ft.Text("本月尚無支出")], spacing=8))),
+                ft.Card(
+                    content=ft.Container(
+                        padding=14,
+                        content=ft.Column([
+                            ft.Text("匯出 CSV / Excel", weight=ft.FontWeight.BOLD, size=15),
+                            ft.ElevatedButton("匯出本月紀錄 (.csv)", on_click=lambda e: export_csv(True)),
+                            ft.OutlinedButton("匯出全部紀錄 (.csv)", on_click=lambda e: export_csv(False)),
+                        ], spacing=8),
+                    )
+                ),
             ],
         )
-
-    def render_export():
-        return ft.Column([
-            ft.Card(
-                content=ft.Container(
-                    padding=16,
-                    content=ft.Column([
-                        ft.Text("匯出 CSV / Excel", weight=ft.FontWeight.BOLD, size=16),
-                        ft.Text(f"資料檔案位置:\n{RECORDS_CSV}", size=12, color=ft.colors.GREY_700),
-                        ft.ElevatedButton("匯出本月紀錄 (.csv)", on_click=lambda e: export_csv(True)),
-                        ft.OutlinedButton("匯出全部紀錄 (.csv)", on_click=lambda e: export_csv(False)),
-                    ], spacing=10),
-                )
-            )
-        ])
 
     def render_tab():
         t = state["tab"]
         if t == 0:
             content.content = render_home()
         elif t == 1:
-            content.content = render_records()
+            content.content = render_accounts()
         elif t == 2:
-            content.content = render_charts()
+            content.content = render_records()
+        elif t == 3:
+            content.content = render_stocks()
         else:
-            content.content = render_export()
+            content.content = render_more()
         page.update()
 
     def on_nav_change(e):
@@ -388,9 +738,10 @@ def main(page: ft.Page):
         on_change=on_nav_change,
         destinations=[
             ft.NavigationBarDestination(icon=ft.icons.HOME, label="總覽"),
+            ft.NavigationBarDestination(icon=ft.icons.ACCOUNT_BALANCE, label="帳戶"),
             ft.NavigationBarDestination(icon=ft.icons.LIST_ALT, label="明細"),
-            ft.NavigationBarDestination(icon=ft.icons.PIE_CHART, label="圖表"),
-            ft.NavigationBarDestination(icon=ft.icons.DOWNLOAD, label="匯出"),
+            ft.NavigationBarDestination(icon=ft.icons.SHOW_CHART, label="股票"),
+            ft.NavigationBarDestination(icon=ft.icons.PIE_CHART, label="統計"),
         ],
     )
 
